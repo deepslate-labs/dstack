@@ -199,10 +199,10 @@ class RepoSpec(CoreModel):
 
 class ScalingSpec(CoreModel):
     metric: Annotated[
-        Literal["rps"],
+        Literal["rps", "custom"],
         Field(
-            description="The target metric to track. Currently, the only supported value is `rps` "
-            "(meaning requests per second)"
+            description="The target metric to track. "
+            "`rps` (requests per second) or `custom` (user-defined metric endpoint)"
         ),
     ]
     target: Annotated[
@@ -220,6 +220,56 @@ class ScalingSpec(CoreModel):
     scale_down_delay: Annotated[
         Duration, Field(description="The delay in seconds before scaling down")
     ] = Duration.parse("10m")
+    endpoint: Annotated[
+        Optional[str],
+        Field(
+            description="REST endpoint to GET on each replica for custom metric collection. "
+            "Required when metric is `custom`"
+        ),
+    ] = None
+    path: Annotated[
+        Optional[str],
+        Field(
+            description="Dot-separated JSON path to extract a numeric value from the endpoint response. "
+            "Required when metric is `custom`. Example: `data.queue_depth`"
+        ),
+    ] = None
+    aggregate: Annotated[
+        Literal["average", "sum"],
+        Field(
+            description="Aggregation method for custom metric values across replicas. "
+            "Only used when metric is `custom`"
+        ),
+    ] = "average"
+
+    @root_validator()
+    def validate_custom_metric_fields(cls, values):
+        metric = values.get("metric")
+        if metric == "custom":
+            if not values.get("endpoint"):
+                raise ValueError("`endpoint` is required when metric is `custom`")
+            if not values.get("path"):
+                raise ValueError("`path` is required when metric is `custom`")
+            endpoint = values["endpoint"]
+            if not endpoint.startswith("/"):
+                raise ValueError("`endpoint` must start with `/`")
+            if not re.match(r"^/[^\s\\{}]*$", endpoint):
+                raise ValueError(
+                    "`endpoint` must be a valid URL path (no whitespace or special characters)"
+                )
+            path = values["path"]
+            parts = path.split(".")
+            if any(not part for part in parts):
+                raise ValueError(
+                    "`path` must be a dot-separated list of keys with no empty segments"
+                )
+        elif metric == "rps":
+            for field in ("endpoint", "path"):
+                if values.get(field) is not None:
+                    raise ValueError(f"`{field}` is only valid when metric is `custom`")
+            if values.get("aggregate") is not None and values.get("aggregate") != "average":
+                raise ValueError("`aggregate` is only valid when metric is `custom`")
+        return values
 
 
 class IPAddressPartitioningKey(CoreModel):
@@ -816,6 +866,16 @@ class ReplicaGroup(CoreModel):
             raise ValueError("When you set `count` to a range, ensure to specify `scaling`.")
         if count and count.min == count.max and scaling:
             raise ValueError("To use `scaling`, `count` must be set to a range.")
+        if (
+            scaling
+            and scaling.metric == "custom"
+            and count
+            and (count.min is None or count.min < 1)
+        ):
+            raise ValueError(
+                "When using custom metric scaling, the minimum replica count must be at least 1. "
+                "Custom metrics require running replicas to collect values from."
+            )
         return values
 
 
@@ -978,6 +1038,16 @@ class ServiceConfigurationParams(CoreModel):
                 )
             if replicas and replicas.min == replicas.max and scaling:
                 raise ValueError("To use `scaling`, `replicas` must be set to a range.")
+            if (
+                scaling
+                and scaling.metric == "custom"
+                and replicas
+                and (replicas.min is None or replicas.min < 1)
+            ):
+                raise ValueError(
+                    "When using custom metric scaling, the minimum replica count must be at least 1. "
+                    "Custom metrics require running replicas to collect values from."
+                )
         return values
 
     @root_validator()

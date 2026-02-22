@@ -11,7 +11,7 @@ from dstack._internal.core.models.configurations import RateLimit
 from dstack._internal.core.models.instances import SSHConnectionParams
 from dstack._internal.core.models.routers import AnyServiceRouterConfig
 from dstack._internal.core.models.runs import JobSpec, JobSubmission, Run, get_service_port
-from dstack._internal.proxy.gateway.schemas.stats import ServiceStats
+from dstack._internal.proxy.gateway.schemas.stats import CollectCustomMetricResponse, ServiceStats
 from dstack._internal.server import settings
 
 
@@ -193,6 +193,28 @@ class GatewayClient:
             # TODO: remove after a few releases
             return []
         return parse_obj_as(list[ServiceStats], resp_data)
+
+    async def collect_custom_metric(
+        self,
+        project_name: str,
+        run_name: str,
+        endpoint: str,
+        response_path: str,
+    ) -> list[float]:
+        resp = await self._client.post(
+            self._url("/api/stats/collect-custom"),
+            json={
+                "project_name": project_name,
+                "run_name": run_name,
+                "endpoint": endpoint,
+                "response_path": response_path,
+            },
+        )
+        if resp.status_code == 400:
+            raise gateway_error(resp.json())
+        resp.raise_for_status()
+        self.is_server_ready = True
+        return CollectCustomMetricResponse.parse_obj(resp.json()).values
 
     def _url(self, path: str) -> str:
         return f"{self.base_url}/{path.lstrip('/')}"

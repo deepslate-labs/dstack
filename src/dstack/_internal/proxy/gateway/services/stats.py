@@ -1,6 +1,7 @@
 import asyncio
 import datetime
 import logging
+import math
 import os
 from collections import deque
 from collections.abc import Reversible
@@ -160,6 +161,82 @@ async def get_service_stats(
         )
         for service in services
     ]
+
+
+CUSTOM_METRIC_TIMEOUT = 5  # seconds
+
+
+async def collect_custom_metric(
+    repo: GatewayProxyRepo,
+    service_conn_pool: "ServiceConnectionPool",
+    project_name: str,
+    run_name: str,
+    endpoint: str,
+    response_path: str,
+) -> list[float]:
+    """
+    For each replica of the given service, GET the endpoint and extract
+    a numeric value at the given dot-separated JSON path.
+    Returns list of successfully-fetched values (failed replicas are skipped).
+    """
+    service = await repo.get_service(project_name, run_name)
+    if service is None:
+        logger.warning("Service %s/%s not found for custom metric collection", project_name, run_name)
+        return []
+
+    project = await repo.get_project(project_name)
+    if project is None:
+        logger.warning("Project %s not found for custom metric collection", project_name)
+        return []
+
+    async def fetch_one(replica) -> Optional[float]:
+        try:
+            conn = await service_conn_pool.get_or_add(project, service, replica)
+            client = await asyncio.wait_for(conn.client(), timeout=CUSTOM_METRIC_TIMEOUT)
+            resp = await client.get(endpoint, timeout=CUSTOM_METRIC_TIMEOUT)
+            resp.raise_for_status()
+            body = resp.json()
+            return extract_path(body, response_path)
+        except Exception:
+            logger.warning(
+                "Failed to collect custom metric from replica %s of %s/%s",
+                replica.id,
+                project_name,
+                run_name,
+                exc_info=True,
+            )
+            return None
+
+    results = await asyncio.gather(*(fetch_one(r) for r in service.replicas))
+    return [v for v in results if v is not None]
+
+
+def extract_path(data: object, path: str) -> float:
+    """Extract a numeric value from a nested dict using a dot-separated path.
+
+    Args:
+        data: Parsed JSON response (expected to be a dict).
+        path: Dot-separated key path, e.g. "data.queue_depth".
+
+    Raises:
+        KeyError: If a key is missing or a non-dict is encountered mid-path.
+        ValueError: If the leaf value cannot be converted to float.
+    """
+    if not path:
+        raise KeyError("path must not be empty")
+    parts = path.split(".")
+    if any(not part for part in parts):
+        raise KeyError("path contains empty segments")
+    current: object = data
+    for key in parts:
+        if isinstance(current, dict):
+            current = current[key]
+        else:
+            raise KeyError(f"Cannot traverse into non-dict at key '{key}'")
+    result = float(current)
+    if math.isnan(result) or math.isinf(result):
+        raise ValueError(f"Metric value must be finite, got {result}")
+    return result
 
 
 def _parse_nginx_bool(v: str) -> bool:

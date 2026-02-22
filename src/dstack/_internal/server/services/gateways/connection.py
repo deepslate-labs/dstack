@@ -133,6 +133,32 @@ class GatewayConnection:
         async with self._lock.reader_lock:
             return self.stats.get((project_name, run_name))
 
+    async def get_custom_metric(
+        self,
+        project_name: str,
+        run_name: str,
+        endpoint: str,
+        response_path: str,
+    ) -> Optional[list[float]]:
+        if not self._client.is_server_ready:
+            return None
+        async with self._lock.reader_lock:
+            try:
+                return await self._client.collect_custom_metric(
+                    project_name=project_name,
+                    run_name=run_name,
+                    endpoint=endpoint,
+                    response_path=response_path,
+                )
+            except Exception:
+                logger.warning(
+                    "Failed to collect custom metric for %s/%s",
+                    project_name,
+                    run_name,
+                    exc_info=True,
+                )
+                return None
+
     @contextlib.asynccontextmanager
     async def client(self) -> AsyncIterator[GatewayClient]:
         async with self._lock.reader_lock:

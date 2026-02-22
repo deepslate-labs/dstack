@@ -6,7 +6,7 @@ import pytest
 from freezegun import freeze_time
 
 from dstack._internal.proxy.gateway.schemas.stats import Stat
-from dstack._internal.proxy.gateway.services.stats import StatsCollector
+from dstack._internal.proxy.gateway.services.stats import StatsCollector, extract_path
 
 
 @pytest.mark.asyncio
@@ -168,3 +168,75 @@ async def test_collect_stats_after_log_update(tmp_path: Path) -> None:
         f.flush()
         result = await collector.collect()
         assert result == both_chunks_stats
+
+
+class TestExtractPath:
+    def test_single_key(self) -> None:
+        assert extract_path({"queue_depth": 42}, "queue_depth") == 42.0
+
+    def test_nested_keys(self) -> None:
+        assert extract_path({"data": {"metrics": {"value": 7.5}}}, "data.metrics.value") == 7.5
+
+    def test_numeric_string(self) -> None:
+        assert extract_path({"count": "12"}, "count") == 12.0
+
+    def test_missing_key(self) -> None:
+        with pytest.raises(KeyError):
+            extract_path({"foo": 1}, "bar")
+
+    def test_missing_nested_key(self) -> None:
+        with pytest.raises(KeyError):
+            extract_path({"data": {"foo": 1}}, "data.bar")
+
+    def test_non_dict_traversal(self) -> None:
+        with pytest.raises(KeyError):
+            extract_path({"data": 42}, "data.value")
+
+    def test_non_numeric_value(self) -> None:
+        with pytest.raises(ValueError):
+            extract_path({"value": "not_a_number"}, "value")
+
+    def test_integer_value(self) -> None:
+        assert extract_path({"value": 10}, "value") == 10.0
+
+    def test_zero_value(self) -> None:
+        assert extract_path({"value": 0}, "value") == 0.0
+
+    def test_empty_path(self) -> None:
+        with pytest.raises(KeyError, match="must not be empty"):
+            extract_path({"value": 1}, "")
+
+    def test_path_with_empty_segments(self) -> None:
+        with pytest.raises(KeyError, match="empty segments"):
+            extract_path({"a": {"b": 1}}, "a..b")
+
+    def test_path_leading_dot(self) -> None:
+        with pytest.raises(KeyError, match="empty segments"):
+            extract_path({"a": 1}, ".a")
+
+    def test_path_trailing_dot(self) -> None:
+        with pytest.raises(KeyError, match="empty segments"):
+            extract_path({"a": 1}, "a.")
+
+    def test_list_value_not_numeric(self) -> None:
+        with pytest.raises((TypeError, ValueError)):
+            extract_path({"value": [1, 2, 3]}, "value")
+
+    def test_negative_value(self) -> None:
+        assert extract_path({"value": -5.5}, "value") == -5.5
+
+    def test_boolean_value(self) -> None:
+        # bool is a subclass of int in Python, so float(True) == 1.0
+        assert extract_path({"value": True}, "value") == 1.0
+
+    def test_nan_rejected(self) -> None:
+        with pytest.raises(ValueError, match="finite"):
+            extract_path({"value": float("nan")}, "value")
+
+    def test_infinity_rejected(self) -> None:
+        with pytest.raises(ValueError, match="finite"):
+            extract_path({"value": float("inf")}, "value")
+
+    def test_negative_infinity_rejected(self) -> None:
+        with pytest.raises(ValueError, match="finite"):
+            extract_path({"value": float("-inf")}, "value")

@@ -120,6 +120,57 @@ class RPSAutoscaler(BaseServiceScaler):
         return new_desired_count
 
 
+class CustomMetricAutoscaler(BaseServiceScaler):
+    def __init__(
+        self,
+        min_replicas: int,
+        max_replicas: int,
+        target: float,
+        scale_up_delay: int,
+        scale_down_delay: int,
+    ):
+        self.min_replicas = min_replicas
+        self.max_replicas = max_replicas
+        self.target = target
+        self.scale_up_delay = scale_up_delay
+        self.scale_down_delay = scale_down_delay
+        self._metric_value: Optional[float] = None
+
+    def set_metric_value(self, value: Optional[float]) -> None:
+        """Set the aggregated custom metric value before calling get_desired_count."""
+        self._metric_value = value
+
+    def get_desired_count(
+        self,
+        current_desired_count: int,
+        stats: Optional[PerWindowStats],
+        last_scaled_at: Optional[datetime.datetime],
+    ) -> int:
+        if self._metric_value is None:
+            return current_desired_count
+
+        now = common_utils.get_current_datetime()
+
+        new_desired_count = math.ceil(self._metric_value / self.target)
+        new_desired_count = min(max(new_desired_count, self.min_replicas), self.max_replicas)
+
+        if new_desired_count > current_desired_count:
+            if (
+                last_scaled_at is not None
+                and (now - last_scaled_at).total_seconds() < self.scale_up_delay
+            ):
+                return current_desired_count
+            return new_desired_count
+        elif new_desired_count < current_desired_count:
+            if (
+                last_scaled_at is not None
+                and (now - last_scaled_at).total_seconds() < self.scale_down_delay
+            ):
+                return current_desired_count
+            return new_desired_count
+        return new_desired_count
+
+
 def get_service_scaler(count: Range[int], scaling: Optional[ScalingSpec]) -> BaseServiceScaler:
     assert count.min is not None
     assert count.max is not None
@@ -131,6 +182,14 @@ def get_service_scaler(count: Range[int], scaling: Optional[ScalingSpec]) -> Bas
     if scaling.metric == "rps":
         return RPSAutoscaler(
             # replicas count validated by configuration model
+            min_replicas=count.min,
+            max_replicas=count.max,
+            target=scaling.target,
+            scale_up_delay=scaling.scale_up_delay,
+            scale_down_delay=scaling.scale_down_delay,
+        )
+    if scaling.metric == "custom":
+        return CustomMetricAutoscaler(
             min_replicas=count.min,
             max_replicas=count.max,
             target=scaling.target,

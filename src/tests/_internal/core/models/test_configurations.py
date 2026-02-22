@@ -97,6 +97,173 @@ class TestParseConfiguration:
                 )
             )
 
+    def test_custom_metric_scaling(self):
+        def test_conf(replicas: Any, scaling: Optional[Any] = None):
+            conf = {
+                "type": "service",
+                "commands": ["python3 -m http.server"],
+                "port": 8000,
+                "replicas": replicas,
+            }
+            if scaling:
+                conf["scaling"] = scaling
+            return conf
+
+        # Valid custom metric config
+        parsed = parse_run_configuration(
+            test_conf(
+                "1..10",
+                {
+                    "metric": "custom",
+                    "target": 5,
+                    "endpoint": "/metrics",
+                    "path": "data.queue_depth",
+                },
+            )
+        )
+        assert parsed.scaling is not None
+        assert parsed.scaling.metric == "custom"
+        assert parsed.scaling.endpoint == "/metrics"
+        assert parsed.scaling.path == "data.queue_depth"
+        assert parsed.scaling.aggregate == "average"
+
+        # Custom metric with sum aggregate
+        parsed = parse_run_configuration(
+            test_conf(
+                "1..10",
+                {
+                    "metric": "custom",
+                    "target": 5,
+                    "endpoint": "/metrics",
+                    "path": "queue_depth",
+                    "aggregate": "sum",
+                },
+            )
+        )
+        assert parsed.scaling.aggregate == "sum"
+
+        # Custom metric requires endpoint
+        with pytest.raises(ConfigurationError, match="`endpoint` is required"):
+            parse_run_configuration(
+                test_conf(
+                    "1..10",
+                    {
+                        "metric": "custom",
+                        "target": 5,
+                        "path": "queue_depth",
+                    },
+                )
+            )
+
+        # Custom metric requires path
+        with pytest.raises(ConfigurationError, match="`path` is required"):
+            parse_run_configuration(
+                test_conf(
+                    "1..10",
+                    {
+                        "metric": "custom",
+                        "target": 5,
+                        "endpoint": "/metrics",
+                    },
+                )
+            )
+
+        # Custom metric endpoint must start with /
+        with pytest.raises(ConfigurationError, match="`endpoint` must start with"):
+            parse_run_configuration(
+                test_conf(
+                    "1..10",
+                    {
+                        "metric": "custom",
+                        "target": 5,
+                        "endpoint": "metrics",
+                        "path": "value",
+                    },
+                )
+            )
+
+        # RPS metric rejects endpoint/path fields
+        with pytest.raises(ConfigurationError, match="only valid when metric is `custom`"):
+            parse_run_configuration(
+                test_conf(
+                    "0..10",
+                    {
+                        "metric": "rps",
+                        "target": 10,
+                        "endpoint": "/metrics",
+                    },
+                )
+            )
+
+        # RPS metric rejects path field
+        with pytest.raises(ConfigurationError, match="only valid when metric is `custom`"):
+            parse_run_configuration(
+                test_conf(
+                    "0..10",
+                    {
+                        "metric": "rps",
+                        "target": 10,
+                        "path": "value",
+                    },
+                )
+            )
+
+        # Custom metric path must not have empty segments
+        with pytest.raises(ConfigurationError, match="no empty segments"):
+            parse_run_configuration(
+                test_conf(
+                    "1..10",
+                    {
+                        "metric": "custom",
+                        "target": 5,
+                        "endpoint": "/metrics",
+                        "path": "data..value",
+                    },
+                )
+            )
+
+        # Custom metric endpoint rejects whitespace
+        with pytest.raises(ConfigurationError, match="valid URL path"):
+            parse_run_configuration(
+                test_conf(
+                    "1..10",
+                    {
+                        "metric": "custom",
+                        "target": 5,
+                        "endpoint": "/met rics",
+                        "path": "value",
+                    },
+                )
+            )
+
+        # Custom metric endpoint rejects curly braces
+        with pytest.raises(ConfigurationError, match="valid URL path"):
+            parse_run_configuration(
+                test_conf(
+                    "1..10",
+                    {
+                        "metric": "custom",
+                        "target": 5,
+                        "endpoint": "/metrics/{id}",
+                        "path": "value",
+                    },
+                )
+            )
+
+        # Custom metric requires min_replicas >= 1
+        with pytest.raises(ConfigurationError, match="minimum replica count must be at least 1"):
+            parse_run_configuration(
+                test_conf(
+                    "0..10",
+                    {
+                        "metric": "custom",
+                        "target": 5,
+                        "endpoint": "/metrics",
+                        "path": "value",
+                    },
+                )
+            )
+
     @pytest.mark.parametrize("shell", [None, "sh", "bash", "/usr/bin/zsh"])
     def test_shell_valid(self, shell: Optional[str]):
         conf = {

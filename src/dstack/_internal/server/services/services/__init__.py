@@ -44,7 +44,10 @@ from dstack._internal.server.services.gateways import (
     get_project_gateway_model_by_name,
 )
 from dstack._internal.server.services.logging import fmt
-from dstack._internal.server.services.services.autoscalers import get_service_scaler
+from dstack._internal.server.services.services.autoscalers import (
+    CustomMetricAutoscaler,
+    get_service_scaler,
+)
 from dstack._internal.server.services.services.options import get_service_options
 from dstack._internal.utils.logging import get_logger
 
@@ -444,6 +447,7 @@ async def update_service_desired_replica_count(
     last_scaled_at: Optional[datetime],
 ) -> None:
     stats = None
+    conn = None
     if run_model.gateway_id is not None:
         _, conn = await get_or_add_gateway_connection(session, run_model.gateway_id)
         stats = await conn.get_stats(run_model.project.name, run_model.run_name)
@@ -465,6 +469,27 @@ async def update_service_desired_replica_count(
     for group in replica_groups:
         scaler = get_service_scaler(group.count, group.scaling)
         assert group.name is not None, "Group name is always set"
+
+        # For custom metric scalers, fetch and aggregate the metric value.
+        # Reset to None first so that failed collection doesn't reuse stale data.
+        if isinstance(scaler, CustomMetricAutoscaler) and conn is not None:
+            assert group.scaling is not None
+            assert group.scaling.endpoint is not None
+            assert group.scaling.path is not None
+            scaler.set_metric_value(None)
+            values = await conn.get_custom_metric(
+                project_name=run_model.project.name,
+                run_name=run_model.run_name,
+                endpoint=group.scaling.endpoint,
+                response_path=group.scaling.path,
+            )
+            if values is not None and len(values) > 0:
+                if group.scaling.aggregate == "sum":
+                    aggregated = sum(values)
+                else:  # "average"
+                    aggregated = sum(values) / len(values)
+                scaler.set_metric_value(aggregated)
+
         group_desired = scaler.get_desired_count(
             current_desired_count=prev_counts.get(group.name, group.count.min or 0),
             stats=stats,
